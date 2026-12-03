@@ -221,8 +221,8 @@ p{margin:0;line-break:strict;text-wrap:pretty}
 .laurels .ln2{font-size:14px;font-weight:600;line-height:1.45}
 .laurels .lp{font-size:12px;color:var(--mute)}
 .laurels li.win{border-color:rgba(227,160,74,.55)}
-@media (max-width:860px){.ball{grid-template-columns:1fr}.ball .poster{max-width:none;aspect-ratio:4/5}}
-@media (max-width:520px){.laurels{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:860px){.ball{grid-template-columns:minmax(0,1fr)}.ball .poster{max-width:none;aspect-ratio:4/5}}
+@media (max-width:520px){.laurels{grid-template-columns:repeat(2,minmax(0,1fr))}.laurels .ln2 .nw{white-space:normal}}
 
 .credits{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px;margin-top:clamp(56px,7vw,96px);background:var(--line);border:1px solid var(--line);border-radius:14px;overflow:hidden}
 .credits div{background:var(--bg);padding:26px 24px}
@@ -524,6 +524,7 @@ footer img{width:20px;height:20px}
         <p class="rise"><span class="zh">自编自导。获美国休斯顿国际电影节雷米奖、纽约国际电影奖，并在 8 项电影节及短片评选活动中入围。</span><span class="en">Written and directed by me. The film won a Remi Award at the Houston International Film Festival and an award at the New York International Film Awards. It has also been selected by eight film festivals and short film competitions.</span></p>
         <p class="rise"><span class="zh">2026 年 11 月，《球》获第三届“影像新疆·与你为邻”霍尔果斯短片征集、评选活动“优秀入围短片”荣誉。证书由中国文联电影艺术中心、新疆电影家协会颁发。<a class="t-film nw" href="img/ball-khorgos-certificate.jpg" target="_blank" rel="noopener"><u>查看荣誉证书</u></a></span><span class="en">In November 2026, The Ball received an Outstanding Short Film Selection at the 3rd “Xinjiang on Screen · Your Neighbour” Khorgos Short Film Competition. The certificate was issued by the China Federation of Literary and Art Circles Film Art Center and the Xinjiang Film Association. <a class="t-film" href="img/ball-khorgos-certificate.jpg" target="_blank" rel="noopener"><u>View certificate</u></a></span></p>
         <ul class="laurels" id="laurels" aria-label="《球》获奖与入围"></ul>
+        <p class="rise"><span class="zh">影片还入围第46届帕拉迪诺金奖体育电影节、第7届吕勒奥国际电影节、第23届宇宙多元文化电影节及第15届北京网络电影节。</span><span class="en">The film was also selected for the 46th Paladino d’Oro Sport Film Festival, the 7th Luleå International Film Festival, the 23rd Universe Multicultural Film Festival, and the 15th Beijing Internet Film Festival.</span></p>
       </div>
     </article>
 
@@ -655,13 +656,9 @@ footer img{width:20px;height:20px}
     ['WINNER','获奖',['第59届','休斯顿国际电影节','雷米奖'],'Remi Award, 59th Houston International Film Festival','美国','USA',1],
     ['WINNER','获奖',['第6届','纽约国际电影奖'],'6th New York International Film Awards','美国','USA',1],
     ['SELECTION','优秀入围短片',['第3届','影像新疆·与你为邻','霍尔果斯短片评选'],'3rd “Xinjiang on Screen · Your Neighbour” Khorgos Short Film Competition','中国新疆','Xinjiang, China',0],
-    ['SELECTION','入围',['第46届','帕拉迪诺金奖','体育电影节'],'46th Paladino d\u2019Oro Sport Film Festival','意大利','Italy',0],
-    ['SELECTION','入围',['第7届','吕勒奥国际电影节'],'7th Lule\u00e5 International Film Festival','瑞典','Sweden',0],
     ['SELECTION','入围',['莫斯科国际','儿童电影节'],'Moscow International Children\u2019s Film Festival','俄罗斯','Russia',0],
     ['SELECTION','入围',['第19届','亚特兰大','儿童电影节'],'19th Atlanta Children\u2019s Film Festival','美国','USA',0],
-    ['SELECTION','入围',['第23届','宇宙多元文化','电影节'],'23rd Universe Multicultural Film Festival','国际','International',0],
-    ['SELECTION','入围',['澳门国际','儿童电影节'],'Macau International Children\u2019s Film Festival','中国澳门','Macau, China',0],
-    ['SELECTION','入围',['第15届','北京网络电影节'],'15th Beijing Internet Film Festival','中国北京','Beijing, China',0]
+    ['SELECTION','入围',['澳门国际','儿童电影节'],'Macau International Children\u2019s Film Festival','中国澳门','Macau, China',0]
   ];
   var lw='<svg width="58" height="36" viewBox="0 0 64 40" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M16 36c-8-4-12-12-10-26"/><path d="M48 36c8-4 12-12 10-26"/><path d="M10 28c-4 0-6-2-7-5 3 0 6 1 7 5z"/><path d="M8 19c-3-1-4-4-4-7 3 1 4 3 4 7z"/><path d="M54 28c4 0 6-2 7-5-3 0-6 1-7 5z"/><path d="M56 19c3-1 4-4 4-7-3 1-4 3-4 7z"/></svg>';
   document.getElementById('laurels').innerHTML=L.map(function(x){
