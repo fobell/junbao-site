@@ -61,7 +61,10 @@ class Dashboard(unittest.TestCase):
     def test_sync(self):
         def api(a,path,**kw):
             info={'id':s.fixed,'snippet':{'publishedAt':'2025-01-01T00:00:00Z','channelId':s.fixed,'title':'A'},'statistics':{'viewCount':'234'},'contentDetails':{'relatedPlaylists':{'uploads':'PL'},'duration':'PT6M'}}
-            if path=='reports':return {'rows':[['2025-01-02','VIDEO_ON_DEMAND',234,100,26,8,3,1]]}
+            if path=='reports':
+                prefix={None:[],'video':['abc'],'day':['2025-01-02'],'creatorContentType':['videoOnDemand'],
+                        'day,creatorContentType':['2025-01-02','videoOnDemand']}[kw.get('dimensions')]
+                return {'rows':[prefix+[234,100,26,8,3,1]]}
             if path=='playlistItems':return {'items':[{'contentDetails':{'videoId':'abc'}}]}
             if path=='videos':info.update(id='abc',status={'privacyStatus':'public'})
             return {'items':[info]}
@@ -73,12 +76,56 @@ class Dashboard(unittest.TestCase):
         out=s.data()
         self.assertEqual(out['videos'][0]['delta'],[34,None,None])
         self.assertEqual(len(out['daily']),2)
+        self.assertEqual(out['daily'][0][3],'VIDEO_ON_DEMAND')
+        p=out['rollup'][self.k]['periods']['28']
+        self.assertEqual((p['start'],p['end']),('2024-12-06','2025-01-02'))
+        self.assertEqual(p['videos']['abc'],p['types']['VIDEO_ON_DEMAND'])
         self.assertNotIn('sensitive-marker',json.dumps(out))
         csv='Content,Impressions,Impressions click-through rate (%)\nabc,200,2.3'
         period='2025-01-01/2025-01-02'
         self.assertEqual(s.upload(csv,period),1)
         with self.assertRaises(ValueError): s.upload(csv+'\nabc,10,200',period)
         self.assertEqual(s.data()['videos'][0]['ctr'],2.3)
+    def test_overlapping_uploads(self):
+        a,b,wrong='a'*11,'b'*11,'x'*11
+        def api(access,path,**q):
+            if path=='channels':
+                return {'items':[dict(id=s.fixed,statistics={'videoCount':'2'},snippet={'publishedAt':'2025-01-01T00:00:00Z'},
+                                      contentDetails={'relatedPlaylists':{'uploads':'pl'}})]}
+            if path=='playlistItems':
+                page={'items':[{'contentDetails':{'videoId':a}}]}
+                if not q['pageToken']: page['nextPageToken']='two'
+                return page
+            if path=='reports':
+                if q.get('dimensions')=='video' and 'filters' not in q: return {'rows':[[b,9],[wrong,8]]}
+                return {}
+            self.assertEqual(q['id'].split(','),[a,b,wrong])
+            return {'items':[dict(id=v,snippet=dict(channelId='other' if v==wrong else s.fixed,
+                    title=v,publishedAt='2025-01-02T00:00:00Z'),status={'privacyStatus':'public'},
+                    statistics={},contentDetails={'duration':'PT1M'}) for v in (a,b,wrong)]}
+        with closing(s.db()) as c,c:
+            c.execute('INSERT INTO channel(k,id,token) VALUES(?,?,?)',(self.k,s.fixed,'test'))
+        with patch.object(s,'token',return_value={'access_token':'mock'}),patch.object(s,'google',side_effect=api):
+            s.sync(self.k,s.fixed,'test',None)
+        self.assertEqual({v['id'] for v in s.data()['videos']},{a,b})
+        self.assertEqual(s.data()['channels'][self.k]['error'],'')
+
+    def test_report_batches(self):
+        def api(access,path,**q):
+            if 'filters' in q:
+                ids=q['filters'].split('==')[1].split(',')
+                self.assertLessEqual(len(ids),200)
+                return {'rows':[[v,8,1,7,12,0,0] for v in ids]}
+            if q.get('dimensions'): return {'rows':[['shorts',8,1,7,12,0,0]]}
+            return {'rows':[[8,1,7,12,0,0]]}
+        with patch.object(s,'google',side_effect=api):
+            p=s.period_reports('x','2025-02-02',{'2025-02-28':[]},{str(i):{} for i in range(201)})
+        self.assertEqual(set(p),{'7','28','90','0'})
+        self.assertEqual(p['7']['start'],'2025-02-22')
+        self.assertEqual(len(p['0']['videos']),201)
+        self.assertEqual(p['90']['types']['SHORTS'],p['90']['total'])
+        self.assertEqual(s.kind('VIDEO_ON_DEMAND'),'VIDEO_ON_DEMAND')
+        self.assertEqual(s.kind('liveStream'),'liveStream')
     def test_paging(self):
         with patch.object(s,'google',side_effect=[{'rows':[[]]*200},{'rows':[[]]}]) as g:
             self.assertEqual(len(s.reports('a','v','2025','2026')),201)

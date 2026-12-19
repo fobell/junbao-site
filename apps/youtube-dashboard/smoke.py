@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory() as tmp:
             c.execute('INSERT INTO video VALUES(?,?,?)',(k,k,s.json.dumps(dict(title='Test <b>video</b>',date='2026-01-01',duration='PT1M',state='public',views=2900))))
             for j in range(1,29):
                 for v in ['',k]:
-                    c.execute('INSERT INTO daily VALUES(?,?,?,?,?)',(k,v,str(s.today()-s.timedelta(days=j)),['VIDEO_ON_DEMAND','SHORTS'][i],s.json.dumps([100+j,60,30,50,4,1,None])))
+                    c.execute('INSERT INTO daily VALUES(?,?,?,?,?)',(k,v,str(s.today()-s.timedelta(days=j+2)),['videoOnDemand','shorts'][i],s.json.dumps([100+j,60,30,50,4,1,None])))
     tls=ssl.create_default_context(cafile=tmp+'/cert')
     conn=HTTPSConnection(*http.server_address,context=tls)
     conn.request('POST','/login',urllib.parse.urlencode(dict(password=pw)),{'Origin':s.origin})

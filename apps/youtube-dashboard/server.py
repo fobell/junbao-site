@@ -38,6 +38,7 @@ def init():
         CREATE TABLE IF NOT EXISTS history(k TEXT,t INTEGER,info TEXT,PRIMARY KEY(k,t));
         CREATE TABLE IF NOT EXISTS snap(k TEXT,id TEXT,t INTEGER,v INTEGER,PRIMARY KEY(k,id,t));
         CREATE TABLE IF NOT EXISTS daily(k TEXT,id TEXT,d TEXT,kind TEXT,stats TEXT,PRIMARY KEY(k,id,d,kind));
+        CREATE TABLE IF NOT EXISTS rollup(k TEXT PRIMARY KEY,info TEXT);
         CREATE TABLE IF NOT EXISTS asset(id TEXT PRIMARY KEY,issue TEXT,backup TEXT);
         CREATE TABLE IF NOT EXISTS studio(id TEXT PRIMARY KEY,period TEXT,impressions INTEGER,ctr REAL);
         CREATE TABLE IF NOT EXISTS status(k TEXT PRIMARY KEY,msg TEXT);
@@ -74,9 +75,9 @@ def bind(k,code):
         old=c.execute('SELECT id FROM channel WHERE k=?',(k,)).fetchone()
         if old and old[0]!=expected: raise ValueError()
         c.execute('INSERT INTO channel(k,id,token) VALUES(?,?,?) ON CONFLICT(k) DO UPDATE SET token=excluded.token',(k,expected,result['refresh_token']))
-def reports(a,vid,start,end,money=False):
+def reports(a,vid,start,end,money=False,dimensions='day,creatorContentType'):
     if start>end: return []
-    q=dict(ids='channel==MINE',startDate=start,endDate=end,dimensions='day,creatorContentType',
+    q=dict(ids='channel==MINE',startDate=start,endDate=end,dimensions=dimensions,
            metrics='estimatedRevenue' if money else metrics,sort='day',maxResults=200,startIndex=1)
     if vid: q['filters']='video=='+vid
     rows=[]
@@ -85,12 +86,46 @@ def reports(a,vid,start,end,money=False):
         rows.extend(batch)
         if len(batch)<200: return rows
         q['startIndex']+=len(batch)
+
+def kind(t):
+    # The live endpoint returns camelCase, while the docs use upper snake case.
+    return {'videoondemand':'VIDEO_ON_DEMAND','shorts':'SHORTS'}.get(t.replace('_','').lower(),t)
+
+def period_reports(a,created,days,videos):
+    # Summing daily or type breakdowns loses precision. Cache the same whole
+    # period queries as Studio, never making API calls while browsing the UI.
+    if not days: return {}
+    end=max(days)
+    ids=list(videos)
+    periods={}
+    for n in (7,28,90,0):
+        start=str(datetime.fromisoformat(end).date()-timedelta(days=n-1)) if n else created
+        def query(**params):
+            return google(a,'reports',ids='channel==MINE',startDate=start,endDate=end,
+                          metrics=metrics,**params).get('rows',[])
+        total=query()
+        if not total: continue
+        types={kind(t):m for t,*m in query(dimensions='creatorContentType')}
+        clips={}
+        for i in range(0,len(ids),200):
+            group=ids[i:i+200]
+            for v,*m in query(dimensions='video',filters='video=='+','.join(group),sort='-views',maxResults=200):
+                if v in videos: clips[v]=m
+        periods[str(n)]=dict(start=start,end=end,total=total[0],types=types,videos=clips)
+    return periods
+
 def sync(k,cid,refresh,last):
     a=token(refresh_token=refresh,grant_type='refresh_token')['access_token']
     mine=google(a,'channels',part='snippet,statistics,contentDetails',mine='true')['items']
     if len(mine)!=1 or mine[0]['id']!=cid: raise ValueError()
     ch=mine[0]
     pl=ch['contentDetails']['relatedPlaylists']['uploads']
+    end=str(today()-timedelta(days=1))
+    created=str(datetime.fromisoformat(ch['snippet']['publishedAt'].replace('Z','+00:00')).astimezone(ZoneInfo('America/Los_Angeles')).date())
+    with closing(db()) as c:
+        known={r[0] for r in c.execute('SELECT id FROM video WHERE k=?',(k,))}
+        old=c.execute('SELECT info FROM rollup WHERE k=?',(k,)).fetchone()
+        days=json.loads(old[0])['days'] if old else {}
     ids=[]
     page=''
     while True:
@@ -98,6 +133,15 @@ def sync(k,cid,refresh,last):
         ids.extend(x['contentDetails']['videoId'] for x in batch['items'])
         page=batch.get('nextPageToken')
         if not page: break
+    # Uploads pages can overlap even when snippet.position appears contiguous.
+    # Recover missing IDs via the owner's reports, rechecking ownership and
+    # visibility with videos.list below before including anything in the UI.
+    if len(set(ids))<len(ids) or len(ids)<int(ch['statistics'].get('videoCount',0)):
+        if created<=end:
+            top=google(a,'reports',ids='channel==MINE',startDate=created,endDate=end,
+                       dimensions='video',metrics='views',sort='-views',maxResults=200)
+            ids.extend(row[0] for row in top.get('rows',[]) if re.fullmatch(r'[\w-]{11}',row[0]))
+    ids=list(dict.fromkeys([*ids,*sorted(known)]))
     videos={}
     for i in range(0,len(ids),50):
         for x in google(a,'videos',part='snippet,status,statistics,contentDetails',id=','.join(ids[i:i+50]))['items']:
@@ -107,10 +151,10 @@ def sync(k,cid,refresh,last):
                 duration=x['contentDetails']['duration'],state='定时' if st.get('publishAt') else st['privacyStatus'],
                 views=int(x['statistics'].get('viewCount',0)),likes=x['statistics'].get('likeCount'),comments=x['statistics'].get('commentCount'))
     now=int(time.time())
-    with closing(db()) as c:
-        known={r[0] for r in c.execute('SELECT id FROM video WHERE k=?',(k,))}
-    end=str(today()-timedelta(days=1))
     cutoff=str(datetime.fromtimestamp(last,ZoneInfo('America/Los_Angeles')).date()-timedelta(days=10)) if last else ''
+    start=max(created,cutoff) if days else created
+    days.update({d:m for d,*m in reports(a,'',start,end,dimensions='day')})
+    periods=period_reports(a,created,days,videos)
     updates=[]
     warning=''
     for v in ['',*videos]:
@@ -131,6 +175,7 @@ def sync(k,cid,refresh,last):
         if not c.execute('SELECT 1 FROM channel WHERE k=? AND id=? AND token=?',(k,cid,refresh)).fetchone():
             return
         c.execute('INSERT OR REPLACE INTO history VALUES(?,?,?)',(k,now,json.dumps(ch['statistics'])))
+        c.execute('INSERT OR REPLACE INTO rollup VALUES(?,?)',(k,json.dumps(dict(days=days,periods=periods))))
         c.executemany('INSERT OR REPLACE INTO snap VALUES(?,?,?,?)',[(k,v,now,x['views']) for v,x in videos.items()])
         if warning:
             old={(v,d,t):json.loads(m)[-1] for v,d,t,m in c.execute('SELECT id,d,kind,stats FROM daily WHERE k=?',(k,))}
@@ -138,6 +183,8 @@ def sync(k,cid,refresh,last):
         c.execute('DELETE FROM video WHERE k=?',(k,))
         c.executemany('INSERT INTO video VALUES(?,?,?)',[(k,v,json.dumps(x)) for v,x in videos.items()])
         c.executemany('INSERT OR REPLACE INTO daily VALUES(?,?,?,?,?)',updates)
+        if sum(v['state']=='public' for v in videos.values())<int(ch['statistics'].get('videoCount',0)):
+            warning=(warning+' 公开视频明细少于频道统计，等待 YouTube 更新').strip()
         c.execute('UPDATE channel SET info=?,last=?,error=? WHERE k=?',(json.dumps(ch['statistics']),now,warning,k))
 def assets():
     cursor=None
@@ -242,7 +289,8 @@ def data():
                 base=c.execute('SELECT v FROM snap WHERE k=? AND id=? AND t BETWEEN ? AND ? ORDER BY t DESC LIMIT 1',(k,v,target-14400,target)).fetchone()
                 deltas.append(x['views']-base[0] if base else None)
             out['videos'].append(dict(x,k=k,id=v,issue=issue if notion else None,backup=backup if notion else None,period=period,imp=imp,ctr=ctr,delta=deltas))
-        out['daily']=[[k,v,d,t,*json.loads(m)] for k,v,d,t,m in c.execute('SELECT * FROM daily ORDER BY d')]
+        out['daily']=[[k,v,d,kind(t),*json.loads(m)] for k,v,d,t,m in c.execute('SELECT * FROM daily ORDER BY d')]
+        out['rollup']={k:json.loads(info) for k,info in c.execute('SELECT k,info FROM rollup')}
     return out
 def upload(content,period):
     if not re.fullmatch(r'\d{4}-\d\d-\d\d/\d{4}-\d\d-\d\d',period): raise ValueError()
