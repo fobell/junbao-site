@@ -7,14 +7,22 @@ flock -n 9
 unset COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES
 docker network inspect junbao-prompt_default >/dev/null
 compose() { docker compose -p junbao-yt -f compose.yaml "$@"; }
-install -d -o 10001 -g 10001 -m 700 /var/lib/junbao-yt
+if [[ -e /var/lib/junbao-yt ]]; then
+  [[ ! -L /var/lib/junbao-yt && $(stat -c '%u:%g:%a' /var/lib/junbao-yt) == 10001:10001:700 ]] || exit 1
+else
+  install -d -o 10001 -g 10001 -m 700 /var/lib/junbao-yt
+fi
 test -s /etc/junbao-yt/runtime.env || python3 setup.py
+[[ $(stat -c '%u:%g:%a' /etc/junbao-yt/runtime.env) == 0:0:600 ]]
 export RELEASE=${2:-$(date -u +%Y%m%d%H%M%S)}
 case ${1:-deploy} in
- deploy) compose config -q; compose build ;;
+ deploy|stage) compose config -q; compose build youtube-dashboard ;;
  rollback) test -n "${2:-}"; docker image inspect "junbao-yt:$RELEASE" >/dev/null ;;
  *) exit 2 ;;
 esac
-compose up -d --no-build --wait
+compose up -d --no-build --no-deps --wait --wait-timeout 150 youtube-dashboard
 echo "Active release $RELEASE"
-if [[ ${1:-deploy} == deploy ]]; then bash gateway.sh; fi
+case ${1:-deploy} in
+  deploy) bash gateway.sh publish ;;
+  stage) bash gateway.sh validate ;;
+esac

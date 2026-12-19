@@ -64,18 +64,18 @@ function render(){
    byDay.get(d).push(row)
   }
  }
- $('sync').disabled=data.busy;$('sync').textContent=data.busy?'同步中…':'立即同步'
- $('msg').textContent=[!data.ready?'尚未配置 Google OAuth，暂不能绑定。':'',location.search.includes('auth=failed')?'授权失败，请核对所选频道与授权范围。':'',...data.warnings].join(' ')
+ $('sync').disabled=!!(data.busy||data.retryAt||(!data.notion&&!Object.keys(channels).length));$('sync').textContent=data.busy?'同步中…':'立即同步'
+ $('msg').textContent=[!data.ready?'Google 授权尚未配置。配置完成后，请分别绑定两个频道。':'',data.retryAt?'暂停同步至 '+new Date(data.retryAt*1000).toLocaleString():'',location.search.includes('auth=failed')?'授权失败，请核对所选频道与授权范围。':'',...data.warnings].join(' ')
  let subs=0,complete=true
  $('accounts').innerHTML=keys.map(k=>{
   const ch=channels[k],s=ch?.stats,n=s?.subscriberCount
   if(n==null)complete=false;else subs+=Number(n)
   const progress=(x,m,label)=>'<div><progress max="'+m+'" value="'+Math.min(x,m)+'"></progress> '+label+' '+num(x,1)+' / '+num(m)+' · '+num(x*100/m,1)+'%</div>'
   return '<article><header><b class="'+cls(k)+'">@'+k+'</b><form method="post" action="/oauth"><button name="k" value="'+k+'" '+(data.ready?'':'disabled')+'>'+(ch?'重新授权':'绑定频道')+'</button></form></header>'+
-  (ch?.last?'<small>累计 '+num(s.viewCount)+' 播放 · '+num(s.videoCount)+' 视频 · 同步 '+new Date(ch.last*1000).toLocaleString()+'</small><div class="'+cls(k)+'">'+(n==null?'订阅不可见':progress(+n,1000,'订阅'))+progress(hours[k]||0,4000,'长片 h 估算')+'</div>':'等待频道数据')+'<div class="err">'+esc(ch?.error||'')+'</div></article>'
+  (ch?.last?'<small>累计 '+num(s.viewCount)+' 播放 · '+num(s.videoCount)+' 视频 · 同步 '+new Date(ch.last*1000).toLocaleString()+'</small><div class="'+cls(k)+'">'+(n==null?'订阅不可见':progress(+n,1000,'订阅'))+progress(hours[k]||0,4000,'长片 h 估算')+'</div>':ch?'等待首次同步':'<small>待授权</small>')+'<div class="err">'+esc(ch?.error||'')+'</div></article>'
  }).join('')
  const [views,h,net,avg,pct,rev,rpm]=totals(all)
- let cards=[['总订阅',complete?num(subs):'—'],['净增订阅',num(net)],['区间播放',num(views)],['观看小时',num(h,1)],['平均观看',duration(avg)],['平均观看比例',num(pct,1)+'%']]
+ let cards=[['总订阅',complete?num(subs):'—'],['净增订阅',num(net)],['区间播放',num(views)],['观看小时',num(h,1)],['平均观看',duration(avg)],['平均观看比例',pct==null?'—':num(pct,1)+'%']]
  if(rev!=null)cards.push(['收益 USD',num(rev,2)],['RPM USD',num(rpm,2)])
  $('cards').innerHTML=cards.map(([label,val],i)=>'<article><small>'+label+'</small><h2>'+(!all.length&&i?'—':val)+'</h2></article>').join('')
  const days=[]
@@ -89,6 +89,7 @@ function render(){
  $('note').textContent='太平洋时间 · 报表最新 '+(all.at(-1)?.[2]||'—')+' · 空缺代表未返回 · YPP 近 365 天公开长片估算，以 Studio 为准'
  const list=videos.filter(v=>!kind||v.type===kind).sort((a,b)=>($('sort').selectedIndex?((b.delta[1]??-Infinity)-(a.delta[1]??-Infinity)):0)||b.date.localeCompare(a.date))
  $('count').textContent='视频明细 · '+list.length
+ $('empty').textContent=list.length?'':Object.keys(channels).length?'当前筛选下没有视频':'频道授权并同步后，这里会显示视频数据。'
  $('rows').innerHTML=list.map(v=>{
   const rows=byVideo.get(v.id)||[],[views,h,net,avg,pct,r,rpm]=totals(rows)
   const label=v.issue||v.title.slice(0,21)+(v.title.length>21?'…':'')
@@ -107,10 +108,20 @@ async function load(){
  timer=setTimeout(load,data?.busy?4000:180000)
 }
 for(const id of ['range','kind','channel','mode','sort'])$(id).onchange=render
-$('sync').onclick=async()=>{await fetch('/api/sync',{method:'POST'});load()}
+$('sync').onclick=async()=>{
+ $('sync').disabled=true
+ try{
+  const res=await fetch('/api/sync',{method:'POST'})
+  if(res.status===401)return location.replace('/login')
+  if(!res.ok)throw Error()
+  await load()
+ }catch{$('msg').textContent='同步请求未成功，请重试';$('sync').disabled=false}
+}
 $('upload').onclick=async()=>{
  try{
   const res=await fetch('/api/csv?period='+$('from').value+'/'+$('to').value,{method:'POST',body:await $('file').files[0].text()})
+  if(res.status===401)return location.replace('/login')
+  if(!res.ok)throw Error()
   $('result').textContent='已更新 '+(await res.json()).count+' 条';load()
  }catch{$('result').textContent='请检查日期、CSV 表头及视频 ID'}
 }

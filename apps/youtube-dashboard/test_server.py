@@ -14,6 +14,7 @@ class Dashboard(unittest.TestCase):
         s.key=secrets.token_bytes(48)
         s.tries.clear()
         s.sessions.clear()
+        s.states.clear()
         self.k=s.names[0]
     def test_guard(self):
         http=s.ThreadingHTTPServer(('127.0.0.1',0),s.Handler)
@@ -41,10 +42,20 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(call('/api/data',cookie+'x').status,401)
         self.assertEqual(call('/api/sync',cookie,'','https://other.example').status,403)
         self.assertEqual(call('/oauth/callback?state=bad',cookie).status,403)
+        self.assertEqual(call('/logout',cookie,'','null').status,403)
+        self.assertEqual(call('/login').getheader('Referrer-Policy'),'same-origin')
+        with patch.object(s,'client','test'),patch.object(s,'secret','test'):
+            for k in s.names:
+                self.assertEqual(call('/oauth',cookie,'k='+k).status,303)
+            self.assertEqual({v[1] for v in s.states.values()},set(s.names))
+            nonce=next(iter(s.states))
+            with patch.object(s,'bind',side_effect=ValueError()):
+                self.assertEqual(call('/oauth/callback?state='+nonce,cookie).status,303)
+                self.assertEqual(call('/oauth/callback?state='+nonce,cookie).status,403)
         call('/logout',cookie,'')
         self.assertEqual(call('/api/data',cookie).status,401)
     def test_wrong_account(self):
-        with patch.object(s,'token',return_value={'access_token':'mock'}),patch.object(s,'google',return_value={'items':[{'id':'wrong'}]}):
+        with patch.object(s,'token',return_value={'access_token':'mock','refresh_token':'test','scope':' '.join(s.scopes_for(self.k))}),patch.object(s,'google',return_value={'items':[{'id':'wrong'}]}):
             with self.assertRaises(ValueError): s.bind(self.k,'code')
         self.assertFalse(s.data()['channels'])
     def test_sync(self):
@@ -58,7 +69,7 @@ class Dashboard(unittest.TestCase):
             c.execute('INSERT INTO channel(k,id,token) VALUES(?,?,?)',(self.k,s.fixed,'sensitive-marker'))
             c.execute('INSERT INTO snap VALUES(?,?,?,?)',(self.k,'abc',1000000-86400,200))
         with patch.object(s,'token',return_value={'access_token':'x'}),patch.object(s,'google',side_effect=api),patch.object(s.time,'time',return_value=1000000):
-            s.sync(self.k,s.fixed,'mock',None)
+            s.sync(self.k,s.fixed,'sensitive-marker',None)
         out=s.data()
         self.assertEqual(out['videos'][0]['delta'],[34,None,None])
         self.assertEqual(len(out['daily']),2)
@@ -72,3 +83,48 @@ class Dashboard(unittest.TestCase):
         with patch.object(s,'google',side_effect=[{'rows':[[]]*200},{'rows':[[]]}]) as g:
             self.assertEqual(len(s.reports('a','v','2025','2026')),201)
             self.assertEqual(g.call_args.kwargs['startIndex'],201)
+    def test_bind_isolation(self):
+        def authorize(k,cid,refresh,handle=None,scope=None):
+            tok={'access_token':'mock','refresh_token':refresh,'scope':' '.join(s.scopes_for(k)) if scope is None else scope}
+            def api(a,path,**kw):
+                return {'items':[{'id':handle if 'forHandle' in kw else cid}]}
+            with patch.object(s,'token',return_value=tok),patch.object(s,'google',side_effect=api):
+                s.bind(k,'code')
+        a,b=s.names
+        authorize(a,s.fixed,'first')
+        authorize(b,'other','second','other')
+        with self.assertRaises(ValueError): authorize(b,s.fixed,'third','other')
+        with self.assertRaises(ValueError): authorize(b,'new','third','new')
+        with self.assertRaises(ValueError): authorize(a,s.fixed,'second')
+        with self.assertRaises(ValueError): authorize(a,s.fixed,'third',scope=s.scopes_for(a)[0])
+        with self.assertRaises(ValueError): authorize(a,s.fixed,'')
+        with closing(s.db()) as c:
+            self.assertEqual(dict(c.execute('SELECT k,token FROM channel')),{a:'first',b:'second'})
+        self.assertNotIn('monetary',' '.join(s.scopes_for(a)))
+    def test_quota(self):
+        body=s.io.BytesIO(b'{"error":{"errors":[{"reason":"quotaExceeded"}]}}')
+        ex=s.HTTPError('https://example.invalid',403,'test',{},body)
+        with closing(s.db()) as c,c:
+            c.executemany('INSERT INTO channel(k,id,token) VALUES(?,?,?)',[(k,k,k) for k in s.names])
+        with patch.object(s,'sync',side_effect=ex) as sync:
+            for _ in range(2):
+                s.lock.acquire()
+                s.work()
+            self.assertEqual(sync.call_count,1)
+        self.assertGreater(s.data()['retryAt'],s.time.time())
+        self.assertIn('配额',s.data()['channels'][self.k]['error'])
+    def test_notion_read_only(self):
+        def text(v): return {'type':'rich_text','rich_text':[{'plain_text':v}]}
+        response={'results':[{'properties':{'Video ID':text('abcdefghijk'),'期号':text('V12'),
+            '冷备与清理状态':{'type':'select','select':{'name':'已冷备+本地已清'}},
+            '本地已彻底删除':{'type':'checkbox','checkbox':True}}}]}
+        with patch.object(s,'request',return_value=response) as req:
+            s.assets()
+            self.assertEqual(req.call_args.args[0],'https://api.notion.com/v1/data_sources/43ba26a6-e1a4-81da-8f32-000b66ba59ad/query')
+        with closing(s.db()) as c:
+            self.assertEqual(c.execute('SELECT * FROM asset').fetchone(),('abcdefghijk','V12','已冷备+本地已清 · 本地已清'))
+    def test_throttle(self):
+        s.tries[:]=[s.time.time()]*8
+        with patch.object(s.hashlib,'scrypt') as derive:
+            self.assertIsNone(s.login('test'))
+            derive.assert_not_called()

@@ -7,6 +7,6 @@
 <div id="msg" role="status"></div><div id="accounts"></div><div id="cards"></div>
 <section><header><b>每日趋势</b><select id="mode" aria-label="趋势模式"><option>分频道</option><option>合并</option></select></header><div id="charts"></div><small id="note"></small></section>
 <section><header><b id="count">视频明细</b><select id="sort" aria-label="排序"><option>最新发布</option><option>7 天增量</option></select></header>
-<div class="scroll"><table><thead><tr><th>日期 · 期号 / 视频 ↗</th><th>频道</th><th>形态 · 时长</th><th>状态</th><th>累计播放</th><th>24h</th><th>7d</th><th>28d</th><th>区间播放</th><th>观看 h</th><th>均播</th><th>比例</th><th>净订阅</th><th>赞 / 评</th><th>冷备</th><th>展示 / CTR · 导入区间</th><th>收益 / RPM (USD)</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="scroll"><table><thead><tr><th>日期 · 期号 / 视频 ↗</th><th>频道</th><th>形态 · 时长</th><th>状态</th><th>累计播放</th><th>24h</th><th>7d</th><th>28d</th><th>区间播放</th><th>观看 h</th><th>均播</th><th>比例</th><th>净订阅</th><th>赞 / 评</th><th>冷备</th><th>展示 / CTR · 导入区间</th><th>收益 / RPM (USD)</th></tr></thead><tbody id="rows"></tbody></table></div><p id="empty"></p>
 <p>增量按历史快照计算，缺基线显示 —。未判定形态等待 Analytics 回传。订阅总数和 YPP 为频道口径。</p>
 <details><summary>导入 Studio CSV · 展示次数与点击率</summary><p>选择按视频导出的 UTF-8 CSV 和统计日期。仅更新匹配的视频，以最近一次导入为准。</p><input id="from" type="date"> 至 <input id="to" type="date"> <input id="file" type="file" accept=".csv"><button id="upload">导入</button><span id="result"></span></details></section></html>

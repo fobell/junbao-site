@@ -1,4 +1,4 @@
-import base64, os, sys, sqlite3, json, time, threading, secrets, hmac, hashlib, ssl, csv, io, re, math
+import base64, os, sys, sqlite3, json, time, threading, secrets, hmac, hashlib, ssl, csv, io, re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
@@ -50,14 +50,27 @@ def token(**params):
 def google(access,path,**query):
     base='https://youtubeanalytics.googleapis.com/v2/' if path=='reports' else 'https://www.googleapis.com/youtube/v3/'
     return request(base+path+'?'+urlencode(query),headers={'Authorization':'Bearer '+access})
+def scopes_for(k):
+    scopes=['youtube.readonly','yt-analytics.readonly']
+    if k in paid: scopes.append('yt-analytics-monetary.readonly')
+    return ['https://www.googleapis.com/auth/'+s for s in scopes]
+
 def bind(k,code):
+    if k not in names or not code: raise ValueError()
     result=token(code=code,redirect_uri=callback,grant_type='authorization_code')
+    if not result.get('refresh_token') or not set(scopes_for(k)).issubset(result.get('scope','').split()):
+        raise ValueError()
     a=result['access_token']
     mine=google(a,'channels',part='id',mine='true')['items']
-    expected=fixed if k==names[0] else google(a,'channels',part='id',forHandle=k)['items'][0]['id']
+    matches=[{'id':fixed}] if k==names[0] else google(a,'channels',part='id',forHandle=k)['items']
+    if len(matches)!=1: raise ValueError()
+    expected=matches[0]['id']
     if len(mine)!=1 or mine[0]['id']!=expected or (k==names[1] and expected==fixed):
         raise ValueError()
     with closing(db()) as c,c:
+        c.execute('BEGIN IMMEDIATE')
+        if c.execute('SELECT 1 FROM channel WHERE k<>? AND (id=? OR token=?)',(k,expected,result['refresh_token'])).fetchone():
+            raise ValueError()
         old=c.execute('SELECT id FROM channel WHERE k=?',(k,)).fetchone()
         if old and old[0]!=expected: raise ValueError()
         c.execute('INSERT INTO channel(k,id,token) VALUES(?,?,?) ON CONFLICT(k) DO UPDATE SET token=excluded.token',(k,expected,result['refresh_token']))
@@ -74,8 +87,9 @@ def reports(a,vid,start,end,money=False):
         q['startIndex']+=len(batch)
 def sync(k,cid,refresh,last):
     a=token(refresh_token=refresh,grant_type='refresh_token')['access_token']
-    ch=google(a,'channels',part='snippet,statistics,contentDetails',mine='true')['items'][0]
-    if ch['id']!=cid: raise ValueError()
+    mine=google(a,'channels',part='snippet,statistics,contentDetails',mine='true')['items']
+    if len(mine)!=1 or mine[0]['id']!=cid: raise ValueError()
+    ch=mine[0]
     pl=ch['contentDetails']['relatedPlaylists']['uploads']
     ids=[]
     page=''
@@ -93,10 +107,8 @@ def sync(k,cid,refresh,last):
                 duration=x['contentDetails']['duration'],state='定时' if st.get('publishAt') else st['privacyStatus'],
                 views=int(x['statistics'].get('viewCount',0)),likes=x['statistics'].get('likeCount'),comments=x['statistics'].get('commentCount'))
     now=int(time.time())
-    with closing(db()) as c,c:
+    with closing(db()) as c:
         known={r[0] for r in c.execute('SELECT id FROM video WHERE k=?',(k,))}
-        c.execute('INSERT OR REPLACE INTO history VALUES(?,?,?)',(k,now,json.dumps(ch['statistics'])))
-        c.executemany('INSERT OR REPLACE INTO snap VALUES(?,?,?,?)',[(k,v,now,x['views']) for v,x in videos.items()])
     end=str(today()-timedelta(days=1))
     cutoff=str(datetime.fromtimestamp(last,ZoneInfo('America/Los_Angeles')).date()-timedelta(days=10)) if last else ''
     updates=[]
@@ -115,6 +127,11 @@ def sync(k,cid,refresh,last):
         for d,t,*m in rows:
             updates.append((k,v,d,t,json.dumps(m+[rev.get((d,t))])))
     with closing(db()) as c,c:
+        c.execute('BEGIN IMMEDIATE')
+        if not c.execute('SELECT 1 FROM channel WHERE k=? AND id=? AND token=?',(k,cid,refresh)).fetchone():
+            return
+        c.execute('INSERT OR REPLACE INTO history VALUES(?,?,?)',(k,now,json.dumps(ch['statistics'])))
+        c.executemany('INSERT OR REPLACE INTO snap VALUES(?,?,?,?)',[(k,v,now,x['views']) for v,x in videos.items()])
         if warning:
             old={(v,d,t):json.loads(m)[-1] for v,d,t,m in c.execute('SELECT id,d,kind,stats FROM daily WHERE k=?',(k,))}
             updates=[(k,v,d,t,json.dumps(json.loads(m)[:-1]+[old.get((v,d,t))])) if json.loads(m)[-1] is None else (k,v,d,t,m) for k,v,d,t,m in updates]
@@ -149,16 +166,43 @@ def assets():
         c.execute('BEGIN')
         c.execute('DELETE FROM asset')
         c.executemany('INSERT INTO asset VALUES(?,?,?)',rows.values())
+def failure(c,exc):
+    # Never log upstream bodies, URLs, authorization codes or credentials.
+    msg='同步失败，请检查网络或授权'
+    if not isinstance(exc,HTTPError): return msg
+    reason=err=''
+    try:
+        err=json.loads(exc.read(16384)).get('error')
+        if isinstance(err,dict): reason=err['errors'][0]['reason']
+    except Exception: pass
+    finally: exc.close()
+    if err=='invalid_grant' or exc.code==401: return '授权已失效，请重新授权'
+    if reason in ('quotaExceeded','dailyLimitExceeded','dailyLimitExceededUnreg'):
+        next_day=today()+timedelta(days=1)
+        until=datetime.combine(next_day,datetime.min.time(),ZoneInfo('America/Los_Angeles')).timestamp()
+        msg='API 日配额已耗尽，太平洋时间次日恢复同步'
+    elif exc.code==429 or reason in ('rateLimitExceeded','userRateLimitExceeded'):
+        until=time.time()+900
+        msg='API 请求过于频繁，暂停 15 分钟'
+    else:
+        return {400:'请检查授权或报表参数',403:'请检查 API 启用状态、权限和配额'}.get(exc.code,msg)+' HTTP '+str(exc.code)
+    c.execute('INSERT OR REPLACE INTO status VALUES(?,?)',('youtube_retry',str(int(until))))
+    return msg
+
+def retry_at(c):
+    row=c.execute("SELECT msg FROM status WHERE k='youtube_retry'").fetchone()
+    return int(row[0]) if row and int(row[0])>time.time() else None
+
 def work():
     try:
         with closing(db()) as c:
             for args in c.execute('SELECT k,id,token,last FROM channel').fetchall():
+                if retry_at(c): break
                 try: sync(*args)
                 except Exception as e:
-                    msg='同步失败，请检查网络或授权'
-                    if isinstance(e,HTTPError):
-                        msg={400:'授权过期或报表参数错误',401:'请重新授权',403:'检查 API 配额、权限及启用状态',429:'配额或速率超限'}.get(e.code,msg)+' HTTP '+str(e.code)
-                    with c: c.execute('UPDATE channel SET error=? WHERE k=?',(msg,args[0]))
+                    with c:
+                        msg=failure(c,e)
+                        c.execute('UPDATE channel SET error=? WHERE k=? AND token=?',(msg,args[0],args[2]))
             if notion:
                 try: assets(); err=''
                 except Exception: err='Notion 读取失败，保留上次缓存'
@@ -173,14 +217,21 @@ def launch(after_bind=False):
     elif lock.acquire(False):
         threading.Thread(target=work,daemon=True).start()
 def timer():
+    print(f'Scheduler started: interval={hours}h',flush=True)
     while True:
-        launch()
+        try:
+            with closing(db()) as c,c:
+                c.execute("INSERT OR REPLACE INTO status VALUES('timer',?)",(str(int(time.time())),))
+            launch()
+        except Exception:
+            print('Scheduler tick failed',flush=True)
         time.sleep(hours*3600)
 def data():
     out=dict(busy=lock.locked(),ready=bool(client and secret),today=str(today()),channels={},videos=[],daily=[],notion=bool(notion))
     with closing(db()) as c:
         c.execute('BEGIN')
-        out['warnings']=[x[0] for x in c.execute('SELECT msg FROM status WHERE length(msg)>0')] if notion else []
+        out['warnings']=[x[0] for x in c.execute("SELECT msg FROM status WHERE k='notion' AND length(msg)>0")] if notion else []
+        out['retryAt']=retry_at(c)
         for k,info,last,err in c.execute('SELECT k,info,last,error FROM channel'):
             out['channels'][k]=dict(stats=json.loads(info or '{}'),last=last,error=err)
         for k,v,info,issue,backup,period,imp,ctr in c.execute('SELECT k,video.id,info,issue,backup,period,impressions,ctr FROM video LEFT JOIN asset USING(id) LEFT JOIN studio USING(id)'):
@@ -225,6 +276,7 @@ def login(password):
         tries.clear()
         sid=secrets.token_hex(32)
         sessions.clear()
+        states.clear()
         sessions[sid]=now+43200
         return sid+'.'+sign(sid)
 def session(header):
@@ -233,7 +285,7 @@ def session(header):
         if sessions.get(sid,0)>time.time() and hmac.compare_digest(sign(sid),sig): return sid
     except Exception: pass
     return None
-LOGIN_STYLE="""html{color-scheme:light dark}body{margin:0;display:grid;place-content:center;min-height:100vh;font:15px system-ui;background:light-dark(#eef3fa,#101419)}main{border:1px solid #72819755;padding:36px;border-radius:20px;background:light-dark(white,#191f27)}small{letter-spacing:3px;color:light-dark(#285ade,#87aaff)}form{display:grid;gap:14px}input,button{padding:13px;border:1px solid #8793ac77;border-radius:9px;font-size:16px}button{background:#285ade;color:white;cursor:pointer}"""
+LOGIN_STYLE="""html{color-scheme:light dark}body{margin:0;display:grid;place-items:center;min-height:100vh;min-height:100svh;font:15px system-ui;background:light-dark(#eef3fa,#101419)}main{box-sizing:border-box;width:min(360px,92vw);border:1px solid #72819755;padding:clamp(18px,6vw,36px);border-radius:20px;background:light-dark(white,#191f27)}small{letter-spacing:3px;color:light-dark(#285ade,#87aaff)}form{display:grid;gap:14px}input,button{min-width:0;padding:13px;border:1px solid #8793ac77;border-radius:9px;font-size:16px}button{background:#285ade;color:white;cursor:pointer}"""
 stylehash=base64.b64encode(hashlib.sha256(LOGIN_STYLE.encode()).digest()).decode()
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
@@ -241,7 +293,9 @@ class Handler(BaseHTTPRequestHandler):
         self.connection.settimeout(45)
     def log_message(self,*args): pass
     def end_headers(self):
-        for k,v in {'Cache-Control':'no-store','X-Robots-Tag':'noindex, nofollow','Referrer-Policy':'no-referrer',
+        # Chromium strips the Origin from form POSTs under no-referrer.
+        policy='same-origin' if self.path.split('?')[0] in ('/','/login') else 'no-referrer'
+        for k,v in {'Cache-Control':'no-store','X-Robots-Tag':'noindex, nofollow','Referrer-Policy':policy,
             'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; style-src 'self' 'sha256-"+stylehash+"'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self' https://accounts.google.com"}.items():
             self.send_header(k,v)
         super().end_headers()
@@ -268,7 +322,7 @@ class Handler(BaseHTTPRequestHandler):
             if p.startswith('/api'): return self.send(401,{'error':'请登录'})
             return self.send(303,location='/login')
         if post:
-            if self.headers.get('Origin')!=origin: return self.send(403)
+            if self.headers.get_all('Origin')!=[origin]: return self.send(403)
             n=int(self.headers.get('Content-Length',0))
             if not 0<=n<=(2000000 if p=='/api/csv' else 8192): return self.send(413)
             body=self.rfile.read(n).decode()
@@ -278,10 +332,13 @@ class Handler(BaseHTTPRequestHandler):
             if post:
                 cookie=login(arg('password'))
                 if cookie: return self.send(303,location='/',cookie=cookie)
-            return self.send(401 if post else 200,'''<!doctype html><html lang=zh><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>私人登录</title><style>'''+LOGIN_STYLE+'''</style><main><small>JUNBAO / YOUTUBE</small><h1>频道运营台</h1><form method=post><input type=password required name=password autocomplete=current-password placeholder="访问密码"><button>登录</button></form></main>'''+('登录失败或尝试过多，请稍后重试' if post else ''),'text/html')
+            return self.send(401 if post else 200,'''<!doctype html><html lang=zh><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>私人登录</title><style>'''+LOGIN_STYLE+'''</style><main><small>JUNBAO / YOUTUBE</small><h1>频道运营台</h1><form method=post><input type=password required name=password autocomplete=current-password aria-label="访问密码" placeholder="访问密码"><button>登录</button></form>'''+('<p role="alert">登录失败或尝试过多，请稍后重试</p>' if post else '')+'</main>','text/html')
         if post:
             if p=='/logout':
-                sessions.pop(sid,None)
+                with gate:
+                    sessions.pop(sid,None)
+                    for nonce,pair in list(states.items()):
+                        if pair[0]==sid: states.pop(nonce,None)
                 return self.send(303,location='/login',cookie='')
             if p=='/api/sync':
                 launch()
@@ -291,14 +348,14 @@ class Handler(BaseHTTPRequestHandler):
             if p=='/oauth' and client and secret and arg('k') in names:
                 k=arg('k')
                 state=secrets.token_urlsafe(32)
-                states.clear()
-                states[state]=(sid,k,time.time()+600)
-                scopes=['youtube.readonly','yt-analytics.readonly']
-                if k in paid: scopes.append('yt-analytics-monetary.readonly')
-                query=urlencode(dict(client_id=client,redirect_uri=callback,response_type='code',access_type='offline',prompt='select_account consent',state=state,scope=' '.join('https://www.googleapis.com/auth/'+s for s in scopes)))
+                with gate:
+                    for nonce,(owner,channel,expires) in list(states.items()):
+                        if expires<=time.time() or owner!=sid or channel==k: states.pop(nonce,None)
+                    states[state]=(sid,k,time.time()+600)
+                query=urlencode(dict(client_id=client,redirect_uri=callback,response_type='code',access_type='offline',prompt='select_account consent',state=state,scope=' '.join(scopes_for(k))))
                 return self.send(303,location='https://accounts.google.com/o/oauth2/v2/auth?'+query)
         elif p=='/oauth/callback':
-            pair=states.pop(arg('state'),None)
+            with gate: pair=states.pop(arg('state'),None)
             if not pair or pair[0]!=sid or pair[2]<time.time(): return self.send(403)
             try: bind(pair[1],arg('code'))
             except Exception: return self.send(303,location='/?auth=failed')

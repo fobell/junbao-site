@@ -16,3 +16,18 @@ table{border-collapse:collapse;white-space:nowrap;width:100%;font-size:13px}td,t
 td:first-child,th:first-child{position:sticky;left:0;text-align:left}th{position:sticky;top:0;z-index:1}th:first-child{z-index:2}
 #msg,.err{color:#d67a28}summary{color:var(--a)}
 @media(max-width:560px){body{padding:12px}section,article{padding:10px}#cards{gap:6px}td:first-child{max-width:138px;overflow:hidden;text-overflow:ellipsis}}
+input,select,button{box-sizing:border-box;min-height:36px}
+button:disabled{cursor:default;opacity:.62}
+#sync:disabled{background:var(--panel);color:var(--muted);opacity:1}
+#msg,.err{color:light-dark(#935114,#ffc185)}
+#empty:empty{display:none}
+:focus-visible{outline:2px solid var(--a);outline-offset:2px}
+@media(max-width:560px){
+  nav{display:grid;grid-template-columns:minmax(0,1fr) auto}
+  nav>*{width:100%;min-width:0}
+  select,button,input{font-size:16px;min-height:44px}
+  #cards{grid-template-columns:repeat(2,minmax(0,1fr))}
+  h2{font-size:clamp(16px,5vw,21px);overflow-wrap:anywhere}
+  #accounts b{overflow-wrap:anywhere}
+  details input{margin:4px 0}
+}
