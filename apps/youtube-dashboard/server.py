@@ -50,7 +50,18 @@ def token(**params):
     return request('https://oauth2.googleapis.com/token',urlencode(dict(client_id=client,client_secret=secret,**params)).encode())
 def google(access,path,**query):
     base='https://youtubeanalytics.googleapis.com/v2/' if path=='reports' else 'https://www.googleapis.com/youtube/v3/'
-    return request(base+path+'?'+urlencode(query),headers={'Authorization':'Bearer '+access})
+    # Only retry transient failures on idempotent reads. Keep auth and quota
+    # errors on the normal failure path and never replay the OAuth code.
+    url=base+path+'?'+urlencode(query)
+    for delay in (1,3,None):
+        try:
+            return request(url,headers={'Authorization':'Bearer '+access})
+        except HTTPError as exc:
+            if delay is None or exc.code not in (500,502,503,504): raise
+            exc.close()
+        except TimeoutError:
+            if delay is None: raise
+        time.sleep(delay)
 def scopes_for(k):
     scopes=['youtube.readonly','yt-analytics.readonly']
     if k in paid: scopes.append('yt-analytics-monetary.readonly')
@@ -224,6 +235,7 @@ def failure(c,exc):
     except Exception: pass
     finally: exc.close()
     if err=='invalid_grant' or exc.code==401: return '授权已失效，请重新授权'
+    if 500<=exc.code<600: return 'Google 服务暂时不可用，保留上次数据，请稍后重试 HTTP '+str(exc.code)
     if reason in ('quotaExceeded','dailyLimitExceeded','dailyLimitExceededUnreg'):
         next_day=today()+timedelta(days=1)
         until=datetime.combine(next_day,datetime.min.time(),ZoneInfo('America/Los_Angeles')).timestamp()

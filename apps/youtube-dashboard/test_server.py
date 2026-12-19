@@ -148,6 +148,23 @@ class Dashboard(unittest.TestCase):
         with closing(s.db()) as c:
             self.assertEqual(dict(c.execute('SELECT k,token FROM channel')),{a:'first',b:'second'})
         self.assertNotIn('monetary',' '.join(s.scopes_for(a)))
+    def test_transient_reads(self):
+        def error(status):
+            return s.HTTPError('https://example.invalid',status,'test',{},s.io.BytesIO())
+        with patch.object(s.time,'sleep') as pause,patch.object(s,'request',side_effect=[error(500),TimeoutError(),{'rows':[]}]) as req:
+            self.assertEqual(s.google('mock','reports'),{'rows':[]})
+            self.assertEqual(req.call_count,3)
+            self.assertEqual([x.args[0] for x in pause.call_args_list],[1,3])
+        for status,attempts in [(503,3),(401,1),(403,1),(429,1)]:
+            with patch.object(s.time,'sleep'),patch.object(s,'request',side_effect=[error(status) for _ in range(3)]) as req:
+                with self.assertRaises(s.HTTPError) as ctx: s.google('mock','videos')
+                self.assertEqual(req.call_count,attempts)
+                ctx.exception.close()
+        with patch.object(s,'request',side_effect=error(500)) as req:
+            with self.assertRaises(s.HTTPError) as ctx: s.token(code='mock')
+            ctx.exception.close()
+            self.assertEqual(req.call_count,1)
+
     def test_quota(self):
         body=s.io.BytesIO(b'{"error":{"errors":[{"reason":"quotaExceeded"}]}}')
         ex=s.HTTPError('https://example.invalid',403,'test',{},body)
