@@ -5,6 +5,19 @@
 <select id="kind" aria-label="形态"><option value="">全部形态</option><option value="VIDEO_ON_DEMAND">长片</option><option value="SHORTS">Shorts</option></select>
 <button id="sync">立即同步</button></nav>
 <div id="msg" role="status"></div><div id="accounts"></div><small id="period"></small><div id="cards"></div>
+<dialog id="earnDialog" aria-labelledby="earnTitle">
+<form id="earnForm" method="post" action="/api/earn">
+<h2 id="earnTitle">更新有效观看时长</h2>
+<b id="earnChannel"></b>
+<p>请对照 <a id="earnLink" target="_blank" rel="noopener noreferrer">YouTube Studio 获利页 ↗</a>，填写页面标注的统计截止日期和近 365 天的有效观看时长。</p>
+<input type="hidden" name="k"><input type="hidden" name="channelId">
+<label>统计截止日期<input name="asOf" type="date" required></label>
+<label>有效观看时长（小时）<input name="hours" type="number" inputmode="numeric" required min="0" max="999999999999" step="1"></label>
+<small>普通观看时长由 Analytics 自动同步，不会覆盖这条记录。</small>
+<div id="earnError" class="err" role="alert"></div>
+<footer><button type="button" id="earnCancel">取消</button><button type="submit" id="earnSave">保存记录</button></footer>
+</form>
+</dialog>
 <section><header><b>每日趋势</b><select id="mode" aria-label="趋势模式"><option>分频道</option><option>合并</option></select></header><div id="charts"></div><small id="note"></small></section>
 <section><header><b id="count">视频明细</b><select id="sort" aria-label="排序"><option>最新发布</option><option>7 天增量</option></select></header>
 <div class="scroll"><table><thead><tr><th>日期 · 期号 / 视频 ↗</th><th>频道</th><th>形态 · 时长</th><th>状态</th><th>累计播放</th><th>24h</th><th>7d</th><th>28d</th><th>区间播放</th><th>观看 h</th><th>均播</th><th>比例</th><th>净订阅</th><th>赞 / 评</th><th>冷备</th><th>展示 / CTR · 导入区间</th><th>收益 / RPM (USD)</th></tr></thead><tbody id="rows"></tbody></table></div><p id="empty"></p>

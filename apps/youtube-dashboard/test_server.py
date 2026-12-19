@@ -30,7 +30,8 @@ class Dashboard(unittest.TestCase):
             self.assertEqual(r.getheader('X-Robots-Tag'),'noindex, nofollow')
             return r
         import http.client as http_module
-        for p in ['/api/data','/api/sync','/api/csv','/api/unknown']: self.assertEqual(call(p).status,401)
+        for p in ['/api/data','/api/sync','/api/csv','/api/earn','/api/unknown']: self.assertEqual(call(p).status,401)
+        self.assertEqual(call('/api/earn',body='').status,401)
         for p in ['/','/ui.js','/style.css','/oauth','/oauth/callback','/privacy/','/about/../','/terms/api/data']:
             self.assertEqual(call(p).status,303)
         for p in ['/about','/privacy','/terms']:
@@ -55,6 +56,17 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(call('/api/data',cookie).status,200)
         self.assertEqual(call('/api/data',cookie+'x').status,401)
         self.assertEqual(call('/api/sync',cookie,'','https://other.example').status,403)
+        with closing(s.db()) as c,c:
+            c.execute('INSERT INTO channel(k,id) VALUES(?,?)',(self.k,s.fixed))
+        body=f'k={self.k}&channelId={s.fixed}&asOf=2025-01-02&hours=123'
+        self.assertEqual(call('/api/earn',cookie).status,404)
+        self.assertEqual(call('/api/earn',cookie,body,'https://other.example').status,403)
+        self.assertEqual(call('/api/earn',cookie,body.replace('123','-1')).status,400)
+        self.assertIsNone(s.data()['channels'][self.k]['earn'])
+        self.assertEqual(call('/api/earn',cookie,body).status,200)
+        self.assertEqual(call('/api/earn',cookie,body.replace('01-02','01-01')).status,409)
+        self.assertEqual(json.loads(call('/api/data',cookie).payload)['channels'][self.k]['earn'],
+                         {'hours':123,'asOf':'2025-01-02'})
         self.assertEqual(call('/oauth/callback?state=bad',cookie).status,403)
         self.assertEqual(call('/logout',cookie,'','null').status,403)
         self.assertEqual(call('/login').getheader('Referrer-Policy'),'same-origin')
@@ -68,6 +80,30 @@ class Dashboard(unittest.TestCase):
                 self.assertEqual(call('/oauth/callback?state='+nonce,cookie).status,403)
         call('/logout',cookie,'')
         self.assertEqual(call('/api/data',cookie).status,401)
+        self.assertEqual(call('/api/earn',cookie,body).status,401)
+    def test_studio_earn_isolation(self):
+        a,b=s.names
+        with closing(s.db()) as c,c:
+            c.executemany('INSERT INTO channel(k,id) VALUES(?,?)',[(a,'one'),(b,'two')])
+        day='2025-02-01'
+        self.assertFalse(s.save_earn(a,'two',day,'12'))
+        self.assertTrue(s.save_earn(a,'one',day,'123'))
+        self.assertIsNone(s.data()['channels'][b]['earn'])
+        self.assertTrue(s.save_earn(b,'two',day,'0'))
+        for value in ('','-1','12.5','nan','1e4','1,000','1234567890123'):
+            with self.assertRaises(ValueError): s.save_earn(a,'one',day,value)
+        for invalid in ('','2025-02-30','20250201','2025-01-01T00:00:00','9999-01-01'):
+            with self.assertRaises(ValueError): s.save_earn(a,'one',invalid,'500')
+        self.assertTrue(s.save_earn(a,'one',day,'124'))
+        self.assertTrue(s.save_earn(a,'one','2025-02-02','100'))
+        self.assertFalse(s.save_earn(a,'one',day,'200'))
+        s.init()
+        ch=s.data()['channels']
+        self.assertEqual(ch[a]['earn'],{'asOf':'2025-02-02','hours':100})
+        self.assertEqual(ch[b]['earn'],{'asOf':day,'hours':0})
+        with closing(s.db()) as c,c:
+            c.execute('UPDATE channel SET id=? WHERE k=?',('replacement',a))
+        self.assertIsNone(s.data()['channels'][a]['earn'])
     def test_wrong_account(self):
         with patch.object(s,'token',return_value={'access_token':'mock','refresh_token':'test','scope':' '.join(s.scopes_for(self.k))}),patch.object(s,'google',return_value={'items':[{'id':'wrong'}]}):
             with self.assertRaises(ValueError): s.bind(self.k,'code')
@@ -85,9 +121,11 @@ class Dashboard(unittest.TestCase):
         with closing(s.db()) as c,c:
             c.execute('INSERT INTO channel(k,id,token) VALUES(?,?,?)',(self.k,s.fixed,'sensitive-marker'))
             c.execute('INSERT INTO snap VALUES(?,?,?,?)',(self.k,'abc',1000000-86400,200))
+        self.assertTrue(s.save_earn(self.k,s.fixed,'2025-01-01','71'))
         with patch.object(s,'token',return_value={'access_token':'x'}),patch.object(s,'google',side_effect=api),patch.object(s.time,'time',return_value=1000000):
             s.sync(self.k,s.fixed,'sensitive-marker',None)
         out=s.data()
+        self.assertEqual(out['channels'][self.k]['earn'],{'asOf':'2025-01-01','hours':71})
         self.assertEqual(out['videos'][0]['delta'],[34,None,None])
         self.assertEqual(len(out['daily']),2)
         self.assertEqual(out['daily'][0][3],'VIDEO_ON_DEMAND')

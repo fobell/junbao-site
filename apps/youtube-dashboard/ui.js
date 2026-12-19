@@ -5,6 +5,19 @@ const duration=s=>s==null?'—':Math.floor(Math.round(s)/60)+':'+String(Math.rou
 const date=(s,i)=>new Date(Date.parse(s)+86400000*i).toISOString().slice(0,10)
 const cls=k=>k===names[0]?'a':'b'
 let data,timer
+const studioUrl=ch=>'https://studio.youtube.com/channel/'+encodeURIComponent(ch.id)+'/monetization/overview'
+function progress(k,label,value,goal,unit=''){
+ const amount=num(value)+' / '+num(goal)+unit,percent=num(value*100/goal,1)+'%'
+ return '<div class="meter"><span>'+label+'</span><strong>'+amount+'</strong><b class="'+cls(k)+'">'+percent+'</b>'+
+  '<progress class="'+cls(k)+'" aria-label="@'+k+' '+label+'" aria-valuetext="'+amount+'" max="'+goal+'" value="'+Math.min(value,goal)+'"></progress></div>'
+}
+function earnProgress(k,ch){
+ const e=ch.earn
+ const reading=e?progress(k,'有效观看时长',e.hours,4000,' 小时'):'<div class="pending">有效观看时长 · 待核对</div>'
+ const cutoff=e?'<time datetime="'+esc(e.asOf)+'">截至 '+esc(e.asOf)+'</time>':''
+ return reading+'<div class="earnSource"><small><a rel="noopener noreferrer" target="_blank" href="'+studioUrl(ch)+'">Studio 获利 ↗</a> · 近 365 天</small>'+
+  cutoff+'<button type="button" data-earn="'+k+'" aria-label="'+(e?'更新':'填写')+' @'+k+' 获利记录">'+(e?'更新记录':'填写记录')+'</button></div>'
+}
 function totals(rows){
  let views=0,min=0,seconds=0,pct=0,net=0,usd=0,valid=rows.length>0
  for(const [,,,,v,m,s,p,g,l,r] of rows){
@@ -53,15 +66,12 @@ function render(){
   const p=rollup[k]?.periods?.[range]
   return p?.end===end&&(!+range||p.start===start)?p:null
  }
- const year=date(today,-365),all=[],hours={},byVideo=new Map(),byDay=new Map()
+ const all=[],byVideo=new Map(),byDay=new Map()
  for(const row of daily){
   const [k,id,d,t]=row
   if(!keys.includes(k)) continue
   const v=byId.get(id)
-  if(v){
-   if(['SHORTS','VIDEO_ON_DEMAND'].includes(t))v.type=t
-   if(t==='VIDEO_ON_DEMAND'&&d>=year&&v.state==='public')hours[k]=(hours[k]||0)+row[5]/60
-  }
+  if(v&&['SHORTS','VIDEO_ON_DEMAND'].includes(t))v.type=t
   if(d<start||d>end||(kind&&t!==kind))continue
   if(id){
    if(!byVideo.has(id))byVideo.set(id,[])
@@ -88,12 +98,13 @@ function render(){
  $('accounts').innerHTML=keys.map(k=>{
   const ch=channels[k],s=ch?.stats,n=s?.subscriberCount
   if(n==null)complete=false;else subs+=Number(n)
-  const progress=(x,m,label)=>'<div><progress max="'+m+'" value="'+Math.min(x,m)+'"></progress> '+label+' '+num(x,1)+' / '+num(m)+' · '+num(x*100/m,1)+'%</div>'
+  const info=ch?.last?'<small class="syncInfo">累计 '+num(s.viewCount)+' 播放 · '+num(s.videoCount)+' 条公开 · <span>同步 '+new Date(ch.last*1000).toLocaleString('zh-CN',{hour12:false})+'</span></small>'+
+   (n==null?'<div class="pending">订阅不可见</div>':progress(k,'订阅人数',+n,1000)):ch?'等待首次同步':'<small>待授权</small>'
   return '<article><header><b class="'+cls(k)+'">@'+k+'</b><form method="post" action="/oauth"><button name="k" value="'+k+'" '+(data.ready?'':'disabled')+'>'+(ch?'重新授权':'绑定频道')+'</button></form></header>'+
-  (ch?.last?'<small>累计 '+num(s.viewCount)+' 播放 · '+num(s.videoCount)+' 条公开 · 同步 '+new Date(ch.last*1000).toLocaleString()+'</small><div class="'+cls(k)+'">'+(n==null?'订阅不可见':progress(+n,1000,'订阅'))+progress(hours[k]||0,4000,'长片 h 估算')+'</div>':ch?'等待首次同步':'<small>待授权</small>')+'<div class="err">'+esc(ch?.error||'')+'</div></article>'
+  info+(ch?earnProgress(k,ch):'')+'<div class="err">'+esc(ch?.error||'')+'</div></article>'
  }).join('')
  const [views,h,net,avg,pct,rev,rpm]=totals(summary)
- let cards=[['总订阅',complete?num(subs):'—'],['净增订阅',num(net)],['区间播放',num(views)],['观看小时',num(h,1)],['平均观看',duration(avg)],['平均观看比例',pct==null?'—':num(pct,1)+'%']]
+ let cards=[['总订阅',complete?num(subs):'—'],['净增订阅',num(net)],['区间播放',num(views)],['观看时长（小时）',num(h,1)],['平均观看',duration(avg)],['平均观看比例',pct==null?'—':num(pct,1)+'%']]
  if(rev!=null)cards.push(['收益 USD',num(rev,2)],['RPM USD',num(rpm,2)])
  $('cards').innerHTML=cards.map(([label,val],i)=>'<article><small>'+label+'</small><h2>'+(!summary.length&&i?'—':val)+'</h2></article>').join('')
  const days=[]
@@ -107,7 +118,7 @@ function render(){
  })}))
  $('charts').innerHTML=['播放量','观看小时','净增订阅'].map(t=>'<div>'+t+'<canvas></canvas><small></small></div>').join('')
  document.querySelectorAll('canvas').forEach((c,i)=>plot(c,series,days,i))
- $('note').textContent='以已返回的报表日期为准，空缺代表未返回。YPP 为近 365 天公开长片估算，以 Studio 获利页为准。'
+ $('note').textContent='Analytics 自动同步普通观看时长，空缺表示报表尚未返回。获利进度按 Studio 获利页的核对记录显示，不受筛选影响。'
  const list=videos.filter(v=>!kind||v.type===kind).sort((a,b)=>($('sort').selectedIndex?((b.delta[1]??-Infinity)-(a.delta[1]??-Infinity)):0)||b.date.localeCompare(a.date))
  $('count').textContent='视频明细 · '+list.length
  $('empty').textContent=list.length?'':Object.keys(channels).length?'当前筛选下没有视频':'频道授权并同步后，这里会显示视频数据。'
@@ -130,6 +141,36 @@ async function load(){
  timer=setTimeout(load,data?.busy?4000:180000)
 }
 for(const id of ['range','kind','channel','mode','sort'])$(id).onchange=render
+$('accounts').onclick=event=>{
+ const k=event.target.dataset.earn
+ if(!k)return
+ const ch=data.channels[k],fields=$('earnForm').elements
+ $('earnChannel').textContent='@'+k
+ $('earnLink').href=studioUrl(ch)
+ fields.k.value=k
+ fields.channelId.value=ch.id
+ fields.asOf.max=data.today
+ fields.asOf.min=ch.earn?.asOf||''
+ fields.asOf.value=ch.earn?.asOf||''
+ fields.hours.value=ch.earn?.hours??''
+ $('earnError').textContent=''
+ $('earnDialog').showModal()
+}
+$('earnCancel').onclick=()=>$('earnDialog').close()
+$('earnForm').onsubmit=async event=>{
+ event.preventDefault()
+ const body=new URLSearchParams(new FormData(event.currentTarget))
+ $('earnSave').disabled=true
+ try{
+  const res=await fetch('/api/earn',{method:'POST',body})
+  if(res.status===401)return location.replace('/login')
+  if(res.status===409){$('earnError').textContent='频道或截止日期与最新记录不符，请刷新后核对。';return}
+  if(!res.ok)throw Error()
+  $('earnDialog').close()
+  await load()
+ }catch{$('earnError').textContent='保存失败，请核对日期和整小时数后重试。'}
+ finally{$('earnSave').disabled=false}
+}
 $('sync').onclick=async()=>{
  $('sync').disabled=true
  try{

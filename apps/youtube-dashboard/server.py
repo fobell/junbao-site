@@ -42,6 +42,9 @@ def init():
         CREATE TABLE IF NOT EXISTS rollup(k TEXT PRIMARY KEY,info TEXT);
         CREATE TABLE IF NOT EXISTS asset(id TEXT PRIMARY KEY,issue TEXT,backup TEXT);
         CREATE TABLE IF NOT EXISTS studio(id TEXT PRIMARY KEY,period TEXT,impressions INTEGER,ctr REAL);
+        CREATE TABLE IF NOT EXISTS studio_earn(
+            channel_id TEXT PRIMARY KEY, as_of TEXT NOT NULL,
+            qualified_hours INTEGER NOT NULL CHECK(qualified_hours>=0));
         CREATE TABLE IF NOT EXISTS status(k TEXT PRIMARY KEY,msg TEXT);
         ''')
 def request(url,data=None,headers=None):
@@ -291,14 +294,32 @@ def timer():
         except Exception:
             print('Scheduler tick failed',flush=True)
         time.sleep(hours*3600)
+def save_earn(k,cid,as_of,raw_hours):
+    # Only a Studio Earn reading can advance this date. Rolling hours CAN fall.
+    if (k not in names or not cid or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}',as_of)
+            or datetime.fromisoformat(as_of).date()>today() or not re.fullmatch(r'[0-9]{1,12}',raw_hours)):
+        raise ValueError()
+    with closing(db()) as c,c:
+        result=c.execute('''
+            INSERT INTO studio_earn(channel_id,as_of,qualified_hours)
+            SELECT id,?,? FROM channel WHERE k=? AND id=?
+            ON CONFLICT(channel_id) DO UPDATE SET
+                as_of=excluded.as_of, qualified_hours=excluded.qualified_hours
+            WHERE excluded.as_of>=studio_earn.as_of
+        ''',(as_of,int(raw_hours),k,cid))
+        return result.rowcount==1
+
 def data():
     out=dict(busy=lock.locked(),ready=bool(client and secret),today=str(today()),channels={},videos=[],daily=[],notion=bool(notion))
     with closing(db()) as c:
         c.execute('BEGIN')
         out['warnings']=[x[0] for x in c.execute("SELECT msg FROM status WHERE k='notion' AND length(msg)>0")] if notion else []
         out['retryAt']=retry_at(c)
-        for k,info,last,err in c.execute('SELECT k,info,last,error FROM channel'):
-            out['channels'][k]=dict(stats=json.loads(info or '{}'),last=last,error=err)
+        for k,cid,info,last,err,as_of,qualified in c.execute('''
+                SELECT k,id,info,last,error,as_of,qualified_hours FROM channel
+                LEFT JOIN studio_earn ON channel_id=channel.id'''):
+            earn=dict(asOf=as_of,hours=qualified) if as_of else None
+            out['channels'][k]=dict(id=cid,stats=json.loads(info or '{}'),last=last,error=err,earn=earn)
             grant=c.execute('SELECT msg FROM status WHERE k=?',('grant:'+k,)).fetchone()
             expires=json.loads(grant[0]).get('expires') if grant else None
             if expires:
@@ -418,6 +439,10 @@ class Handler(BaseHTTPRequestHandler):
             if p=='/api/sync':
                 launch()
                 return self.send(202,{'busy':lock.locked()})
+            if p=='/api/earn':
+                if not save_earn(arg('k'),arg('channelId'),arg('asOf'),arg('hours')):
+                    return self.send(409,{'error':'频道不匹配或截止日早于现有记录，请刷新后核对。'})
+                return self.send(200,{'saved':True})
             if p=='/api/csv':
                 return self.send(200,{'count':upload(body,arg('period'))})
             if p=='/oauth' and client and secret and arg('k') in names:
