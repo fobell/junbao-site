@@ -25,13 +25,27 @@ class Dashboard(unittest.TestCase):
             con=http_module.HTTPConnection(*http.server_address)
             con.request('GET' if body is None else 'POST',path,body,{'Cookie':cookie,'Origin':origin})
             r=con.getresponse()
-            r.read()
+            r.payload=r.read().decode()
             con.close()
             self.assertEqual(r.getheader('X-Robots-Tag'),'noindex, nofollow')
             return r
         import http.client as http_module
         for p in ['/api/data','/api/sync','/api/csv','/api/unknown']: self.assertEqual(call(p).status,401)
-        for p in ['/','/ui.js','/oauth/callback']: self.assertEqual(call(p).status,303)
+        for p in ['/','/ui.js','/style.css','/oauth','/oauth/callback','/privacy/','/about/../','/terms/api/data']:
+            self.assertEqual(call(p).status,303)
+        for p in ['/about','/privacy','/terms']:
+            res=call(p+'?q=never-reflect-me')
+            self.assertEqual(res.status,200)
+            self.assertIn('Junbao Channel Dashboard',res.payload)
+            self.assertIn('href="/privacy"',res.payload)
+            self.assertEqual(res.getheader('Cache-Control'),'no-store')
+            self.assertIsNone(res.getheader('Set-Cookie'))
+            self.assertIn(s.public_stylehash,res.getheader('Content-Security-Policy'))
+            self.assertEqual(res.getheader('Referrer-Policy'),'no-referrer')
+            for secret in [*s.names,s.fixed,'never-reflect-me','<script','<form','/api/data','/oauth']:
+                self.assertNotIn(secret,res.payload)
+            self.assertEqual(call(p,body='').status,303)
+        self.assertEqual(call('/oauth',body='k='+self.k).status,303)
         pw=secrets.token_hex(24)
         with patch.dict(os.environ,{'PASSWORD_HASH':'s:'+hashlib.scrypt(pw.encode(),salt=b's',n=32768,r=8,p=3,maxmem=128<<20).hex()}):
             self.assertEqual(call('/login',body='password=bad').status,401)
@@ -144,10 +158,21 @@ class Dashboard(unittest.TestCase):
         with self.assertRaises(ValueError): authorize(b,'new','third','new')
         with self.assertRaises(ValueError): authorize(a,s.fixed,'second')
         with self.assertRaises(ValueError): authorize(a,s.fixed,'third',scope=s.scopes_for(a)[0])
+        with self.assertRaises(ValueError): authorize(a,s.fixed,'third',scope=' '.join(s.scopes_for(a)+['extra']))
         with self.assertRaises(ValueError): authorize(a,s.fixed,'')
         with closing(s.db()) as c:
             self.assertEqual(dict(c.execute('SELECT k,token FROM channel')),{a:'first',b:'second'})
         self.assertNotIn('monetary',' '.join(s.scopes_for(a)))
+    def test_expiring_grant(self):
+        tok=dict(access_token='mock',refresh_token='private-marker',scope=' '.join(s.scopes_for(self.k)))
+        with patch.object(s,'token',return_value=tok),patch.object(s,'google',return_value={'items':[{'id':s.fixed}]}):
+            tok['refresh_token_expires_in']=604800
+            s.bind(self.k,'code')
+            self.assertIn('授权限时',s.data()['warnings'][0])
+            tok.pop('refresh_token_expires_in')
+            s.bind(self.k,'code')
+            self.assertFalse(s.data()['warnings'])
+            self.assertNotIn('private-marker',json.dumps(s.data()))
     def test_transient_reads(self):
         def error(status):
             return s.HTTPError('https://example.invalid',status,'test',{},s.io.BytesIO())

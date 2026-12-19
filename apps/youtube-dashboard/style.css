@@ -3,9 +3,9 @@
 body{margin:auto;padding:22px 3vw;max-width:1680px;background:var(--bg);color:var(--ink);font:14px/1.6 system-ui;font-variant-numeric:tabular-nums}
 header,nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:space-between}
 nav{justify-content:start;margin:18px 0}strong{letter-spacing:1px}
-select,button,input{border:1px solid var(--line);padding:8px;border-radius:7px;background:var(--panel);color:inherit;max-width:100%}
+select,button,input{border:1px solid var(--line);padding:8px;border-radius:7px;background:var(--panel);color:var(--ink);max-width:100%}
 button,summary,select{cursor:pointer}button:hover{border-color:var(--a)}#sync{margin-left:auto;background:#285ade;color:white}
-section,article{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:16px;min-width:0}
+section,article{color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:16px;min-width:0}
 #accounts,#charts,#cards{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));margin:12px 0}
 #cards{grid-template-columns:repeat(auto-fit,minmax(138px,1fr))}section{margin-top:12px}
 small,p,th{color:var(--muted);font-size:12px}h2{margin:4px 0;font-size:21px}

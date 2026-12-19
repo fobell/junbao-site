@@ -8,6 +8,7 @@ from urllib.error import HTTPError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.cookies import SimpleCookie
 from contextlib import closing
+import public_pages
 
 os.umask(0o077)
 env=os.getenv
@@ -70,8 +71,12 @@ def scopes_for(k):
 def bind(k,code):
     if k not in names or not code: raise ValueError()
     result=token(code=code,redirect_uri=callback,grant_type='authorization_code')
-    if not result.get('refresh_token') or not set(scopes_for(k)).issubset(result.get('scope','').split()):
+    if not result.get('refresh_token') or set(scopes_for(k))!=set(result.get('scope','').split()):
         raise ValueError()
+    # A missing refresh-token lifetime is not a guarantee of permanent access.
+    now=int(time.time())
+    ttl=result.get('refresh_token_expires_in')
+    expires=now+int(ttl) if ttl is not None else None
     a=result['access_token']
     mine=google(a,'channels',part='id',mine='true')['items']
     matches=[{'id':fixed}] if k==names[0] else google(a,'channels',part='id',forHandle=k)['items']
@@ -86,6 +91,7 @@ def bind(k,code):
         old=c.execute('SELECT id FROM channel WHERE k=?',(k,)).fetchone()
         if old and old[0]!=expected: raise ValueError()
         c.execute('INSERT INTO channel(k,id,token) VALUES(?,?,?) ON CONFLICT(k) DO UPDATE SET token=excluded.token',(k,expected,result['refresh_token']))
+        c.execute('INSERT OR REPLACE INTO status VALUES(?,?)',('grant:'+k,json.dumps(dict(issued=now,expires=expires))))
 def reports(a,vid,start,end,money=False,dimensions='day,creatorContentType'):
     if start>end: return []
     q=dict(ids='channel==MINE',startDate=start,endDate=end,dimensions=dimensions,
@@ -293,6 +299,11 @@ def data():
         out['retryAt']=retry_at(c)
         for k,info,last,err in c.execute('SELECT k,info,last,error FROM channel'):
             out['channels'][k]=dict(stats=json.loads(info or '{}'),last=last,error=err)
+            grant=c.execute('SELECT msg FROM status WHERE k=?',('grant:'+k,)).fetchone()
+            expires=json.loads(grant[0]).get('expires') if grant else None
+            if expires:
+                day=datetime.fromtimestamp(expires,ZoneInfo('Asia/Shanghai')).strftime('%Y-%m-%d %H:%M')
+                out['warnings'].append(f'@{k} 的 Google 授权限时至北京时间 {day}，请及时重新授权。')
         for k,v,info,issue,backup,period,imp,ctr in c.execute('SELECT k,video.id,info,issue,backup,period,impressions,ctr FROM video LEFT JOIN asset USING(id) LEFT JOIN studio USING(id)'):
             x=json.loads(info)
             deltas=[]
@@ -345,8 +356,9 @@ def session(header):
         if sessions.get(sid,0)>time.time() and hmac.compare_digest(sign(sid),sig): return sid
     except Exception: pass
     return None
-LOGIN_STYLE="""html{color-scheme:light dark}body{margin:0;display:grid;place-items:center;min-height:100vh;min-height:100svh;font:15px system-ui;background:light-dark(#eef3fa,#101419)}main{box-sizing:border-box;width:min(360px,92vw);border:1px solid #72819755;padding:clamp(18px,6vw,36px);border-radius:20px;background:light-dark(white,#191f27)}small{letter-spacing:3px;color:light-dark(#285ade,#87aaff)}form{display:grid;gap:14px}input,button{min-width:0;padding:13px;border:1px solid #8793ac77;border-radius:9px;font-size:16px}button{background:#285ade;color:white;cursor:pointer}"""
+LOGIN_STYLE="""html{color-scheme:light dark}body{margin:0;display:grid;place-items:center;min-height:100vh;min-height:100svh;font:15px system-ui;background:light-dark(#eef3fa,#101419)}main{box-sizing:border-box;width:min(360px,92vw);border:1px solid #72819755;padding:clamp(18px,6vw,36px);border-radius:20px;background:light-dark(white,#191f27)}small{letter-spacing:3px;color:light-dark(#285ade,#87aaff)}form{display:grid;gap:14px}input,button{min-width:0;padding:13px;border:1px solid #8793ac77;border-radius:9px;font-size:16px}button{background:#285ade;color:white;cursor:pointer}a{color:light-dark(#204fc7,#93b5ff)}p{line-height:1.65}"""
 stylehash=base64.b64encode(hashlib.sha256(LOGIN_STYLE.encode()).digest()).decode()
+public_stylehash=base64.b64encode(hashlib.sha256(public_pages.STYLE.encode()).digest()).decode()
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
@@ -355,8 +367,9 @@ class Handler(BaseHTTPRequestHandler):
     def end_headers(self):
         # Chromium strips the Origin from form POSTs under no-referrer.
         policy='same-origin' if self.path.split('?')[0] in ('/','/login') else 'no-referrer'
+        css_hash=public_stylehash if self.path.split('?')[0] in public_pages.PAGES else stylehash
         for k,v in {'Cache-Control':'no-store','X-Robots-Tag':'noindex, nofollow','Referrer-Policy':policy,
-            'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; style-src 'self' 'sha256-"+stylehash+"'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self' https://accounts.google.com"}.items():
+            'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; style-src 'self' 'sha256-"+css_hash+"'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self' https://accounts.google.com"}.items():
             self.send_header(k,v)
         super().end_headers()
     def send(self,code,body='',mime='text/plain',location=None,cookie=None):
@@ -377,6 +390,8 @@ class Handler(BaseHTTPRequestHandler):
         u=urlsplit(self.path)
         p=u.path
         post=self.command=='POST'
+        if self.command=='GET' and p in public_pages.PAGES:
+            return self.send(200,public_pages.PAGES[p],'text/html')
         sid=session(self.headers.get('Cookie',''))
         if p!='/login' and not sid:
             if p.startswith('/api'): return self.send(401,{'error':'请登录'})
@@ -392,7 +407,7 @@ class Handler(BaseHTTPRequestHandler):
             if post:
                 cookie=login(arg('password'))
                 if cookie: return self.send(303,location='/',cookie=cookie)
-            return self.send(401 if post else 200,'''<!doctype html><html lang=zh><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>私人登录</title><style>'''+LOGIN_STYLE+'''</style><main><small>JUNBAO / YOUTUBE</small><h1>频道运营台</h1><form method=post><input type=password required name=password autocomplete=current-password aria-label="访问密码" placeholder="访问密码"><button>登录</button></form>'''+('<p role="alert">登录失败或尝试过多，请稍后重试</p>' if post else '')+'</main>','text/html')
+            return self.send(401 if post else 200,'''<!doctype html><html lang=zh><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>私人登录</title><style>'''+LOGIN_STYLE+'''</style><main><small>JUNBAO / YOUTUBE</small><h1>频道运营台</h1><form method=post><input type=password required name=password autocomplete=current-password aria-label="访问密码" placeholder="访问密码"><button>登录</button></form><p>登录即表示同意<a href="/privacy">隐私政策</a>和<a href="/terms">使用条款</a>。</p><a href="/about">应用介绍</a>'''+('<p role="alert">登录失败或尝试过多，请稍后重试</p>' if post else '')+'</main>','text/html')
         if post:
             if p=='/logout':
                 with gate:

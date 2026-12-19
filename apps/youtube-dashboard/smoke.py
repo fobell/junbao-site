@@ -53,12 +53,33 @@ with tempfile.TemporaryDirectory() as tmp:
             p=b.new_page(viewport={'width':width,'height':900},color_scheme='dark' if width<400 else 'light')
             errors=[]
             p.on('pageerror',lambda e: errors.append(str(e)))
+            for page in ('/about','/privacy','/terms'):
+                assert p.goto(s.origin+page).status==200
+                assert p.locator('main h1').is_visible()
+                assert p.evaluate('document.documentElement.scrollWidth<=innerWidth')
+                assert p.evaluate("getComputedStyle(document.body).maxWidth!=='none'")
+                assert not p.locator('script,form').count()
+            assert not p.context.cookies()
             p.goto(s.origin)
             assert p.evaluate('document.documentElement.scrollWidth<=innerWidth')
             p.fill('input',pw)
             p.click('button')
             p.wait_for_selector('tbody tr',timeout=5000)
             assert p.locator('tbody tr').count()==2
+            assert p.locator('header a[href="/privacy"]').is_visible()
+            assert p.evaluate("""() => {
+                const luminance = css => {
+                    const rgb = css.match(/[0-9]+/g).slice(0,3).map(x=>x/255)
+                    const [r,g,b] = rgb.map(x=>x<=.04045 ? x/12.92 : ((x+.055)/1.055)**2.4)
+                    return .05 + .2126*r + .7152*g + .0722*b
+                }
+                return [...document.querySelectorAll('article, td, th, a, small, select, button')].every(el=>{
+                    let bg=el
+                    while(bg.parentElement && getComputedStyle(bg).backgroundColor==='rgba(0, 0, 0, 0)') bg=bg.parentElement
+                    const ratio=luminance(getComputedStyle(el).color)/luminance(getComputedStyle(bg).backgroundColor)
+                    return Math.max(ratio,1/ratio) >= 4.5
+                })
+            }""")
             assert p.evaluate('document.documentElement.scrollWidth<=innerWidth')
             p.select_option('#kind','SHORTS')
             assert p.locator('tbody tr').count()==1
