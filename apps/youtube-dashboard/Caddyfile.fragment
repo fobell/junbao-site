@@ -1,0 +1,13 @@
+yt.junbao.ai {
+    encode zstd gzip
+    header {
+        Alt-Svc "clear"
+        Strict-Transport-Security "max-age=31536000"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        X-Robots-Tag "noindex, nofollow"
+        Cache-Control "private, no-store"
+        -Server
+    }
+    reverse_proxy youtube-dashboard-api:8080
+}

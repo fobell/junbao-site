@@ -1,0 +1,26 @@
+name: junbao-yt
+services:
+  youtube-dashboard:
+    image: junbao-yt:${RELEASE:-local}
+    build: .
+    restart: unless-stopped
+    env_file: /etc/junbao-yt/runtime.env
+    volumes:
+      - /var/lib/junbao-yt:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      gateway:
+        aliases: [youtube-dashboard-api]
+    mem_limit: 384m
+    logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://localhost:8080/login',timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+networks:
+  gateway:
+    external: true
+    name: junbao-prompt_default

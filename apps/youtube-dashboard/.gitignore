@@ -1,0 +1,15 @@
+.env*
+*.env
+data/
+secrets/
+*.sqlite*
+*.db*
+*.pem
+*.key
+*.csv
+*token*
+*secret*
+*credential*
+*.json
+*.log
+__pycache__/
