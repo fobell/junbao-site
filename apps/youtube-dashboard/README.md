@@ -2,11 +2,11 @@
 独立 Compose 应用。沿用文藏的容器网关和外部网络，不进入公开目录。无宿主机映射端口。
 ## 架构与数据流
 浏览器 HTTPS → Caddy → junbao-prompt_default / youtube-dashboard-api → 非 root Python 单实例 8080 → SQLite 私有卷。匿名访问仅允许登录和三个固定说明页。12 小时签名会话需进程内有效记录，重启失效。POST 严格校验来源。登录页和看板表单使用 same-origin，避免浏览器发送 Origin null，回调保持 no-referrer，OAuth state 绑定会话、频道、10 分钟一次性。禁止代理记录回调查询串和 Cookie。单实例全局登录限速（5 分钟内 8 次失败），建议在网关另设 IP 限速。卷内含明文 refresh token，限制宿主机和备份访问。
-后台串行分页读 uploads，按 ID 去重。遇到分页重叠或条数不足时，从频道 Analytics 播放量前 200 的视频补充候选，并保留已知 ID 重新核对。每 50 条批查 Data API，仅接受所属频道匹配的结果。如果公开数仍然不足，页面会提示。按频道和视频逐日拉 Analytics，首次从建号或发布日开始，后续重拉近 10 天。逐视频调用随片量增长，遇到日配额耗尽暂停至太平洋时间次日，限流暂停 15 分钟。调度器启动即执行一次，此后每隔 SYNC_HOURS 小时执行。
+后台串行分页读 uploads，按 ID 去重。遇到分页重叠或条数不足时，从频道 Analytics 播放量前 200 的视频补充候选，并保留已知 ID 重新核对。每 50 条批查 Data API，仅接受所属频道匹配的结果。如果公开数仍然不足，页面会提示。按频道和视频逐日拉 Analytics，首次从建号或发布日开始，后续重拉近 10 天。逐视频调用随片量增长，遇到日配额耗尽暂停至太平洋时间次日，限流暂停 15 分钟。调度器启动即执行一次，此后默认每 24 小时执行一次。频道摘要、快照和 Analytics 普通观看时长共用此周期。手动「立即同步」仍可用，不改变下一次定时任务。Studio 获利记录独立维护。
 
 请求截止太平洋时间昨天。Analytics 有延迟，近 7、28、90 天以所选频道最新可用报表的共同截止日倒推，页面标明实际日期。区间卡片、类型和单片汇总优先使用整段查询，单片每 200 条批取。无类型筛选时，趋势采用不拆类型的逐日报表。区间和逐日的取整、分类口径可能不同。同一轮的区间缓存、日报和快照在一个事务中更新。缓存尚未就绪时回退到日报合计。合并均值按播放量加权，Shorts 口径可能与 Studio 有偏差。
 
-当前订阅、累计与快照不受日期筛选。Analytics 普通观看时长继续自动同步，按所选日期和形态汇总。内容类型兼容 videoOnDemand、shorts 和大写枚举，无报表时待判。24h/7d/28d 对比目标时刻之前最多 4 小时内最近快照。快照长期保留，监控磁盘。
+当前订阅、累计与快照不受日期筛选。Analytics 普通观看时长继续自动同步，按所选日期和形态汇总。内容类型兼容 videoOnDemand、shorts 和大写枚举，无报表时待判。24h/7d/28d 增量取目标时刻前 4 小时内距离最近的快照。每日同步时还允许目标时刻后 15 分钟内的快照，避免两频道串行请求耗时变化导致缺失。快照长期保留，监控磁盘。
 
 ### Studio 获利进度
 频道卡片按 YouTube Studio 获利页的近 365 天有效观看小时数显示 4,000 小时目标。点击「Studio 获利」核实频道身份，在「填写记录」或「更新记录」中输入该页的统计截止日期和整数小时数。使用页面注明的日期，避免误填核对当天。无记录显示「待核对」。日期、形态筛选和自动同步均不改变该值。
@@ -23,7 +23,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 7 -subj /CN=localhost -addext su
 set -a; . ./data/runtime.env; set +a
 python3 server.py --local
 ```
-仅回环 https://localhost:8443，信任自建开发证书，禁止关闭 Secure。生产首次 sudo ./deploy.sh 会交互创建 /etc/junbao-yt/runtime.env (0600)，可先不填 Google。也可在受保护的 SSH 标准输入管道中执行 python3 setup.py --password-stdin 初始化，勿将口令放在命令行、日志或环境变量。ORIGIN 必须为实际 HTTPS 源，无末尾斜线。PASSWORD_HASH、SESSION_KEY 由 setup 生成。DATA_DIR=/data 映射 /var/lib/junbao-yt (0700 UID 10001)。SYNC_HOURS=3 可改 2–4。GOOGLE_CLIENT_ID、GOOGLE_CLIENT_SECRET 仅在服务器编辑。NOTION_TOKEN 可空，仅给目标库读取权限。REVENUE_CHANNELS 可空，获利后填逗号分隔的频道名（不含 @），重新授权以增加 monetary scope。更改环境后重新部署。勿在聊天、仓库、日志或 docker compose config 输出暴露密钥。
+仅回环 https://localhost:8443，信任自建开发证书，禁止关闭 Secure。生产首次 sudo ./deploy.sh 会交互创建 /etc/junbao-yt/runtime.env (0600)，可先不填 Google。也可在受保护的 SSH 标准输入管道中执行 python3 setup.py --password-stdin 初始化，勿将口令放在命令行、日志或环境变量。ORIGIN 必须为实际 HTTPS 源，无末尾斜线。PASSWORD_HASH、SESSION_KEY 由 setup 生成。DATA_DIR=/data 映射 /var/lib/junbao-yt (0700 UID 10001)。SYNC_HOURS 默认 24，兼容旧值 2、3、4。已有部署需将受限环境文件中的 SYNC_HOURS 单独改为 24 并重建看板容器。若回退到仅支持 2 至 4 小时的旧镜像，先恢复原同步周期。GOOGLE_CLIENT_ID、GOOGLE_CLIENT_SECRET 仅在服务器编辑。NOTION_TOKEN 可空，仅给目标库读取权限。REVENUE_CHANNELS 可空，获利后填逗号分隔的频道名（不含 @），重新授权以增加 monetary scope。更改环境后重新部署。勿在聊天、仓库、日志或 docker compose config 输出暴露密钥。
 ## Google 一次配置
 1. https://console.cloud.google.com/ 建项目，API 和服务启用 YouTube Data API v3 与 YouTube Analytics API。
 2. Google Auth Platform 设置 Branding、支持邮箱、Audience External，测试用户加入两频道管理账号。Data Access 加 https://www.googleapis.com/auth/youtube.readonly 和同前缀 yt-analytics.readonly，获利后才加 yt-analytics-monetary.readonly。外部测试模式 refresh token 可能 7 天过期，长期使用按控制台要求发布并处理验证。

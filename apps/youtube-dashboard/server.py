@@ -21,7 +21,14 @@ notion=env('NOTION_TOKEN','')
 paid=env('REVENUE_CHANNELS','').split(',')
 callback=origin+'/oauth/callback'
 key=env('SESSION_KEY','').encode()
-hours=int(env('SYNC_HOURS','3'))
+
+def sync_interval():
+    value=env('SYNC_HOURS','24')
+    if value not in ('2','3','4','24'):
+        raise SystemExit('Check SYNC_HOURS')
+    return int(value)
+
+hours=sync_interval()
 file=Path(env('DATA_DIR','data'))/'yt.sqlite3'
 lock=threading.Lock()
 gate=threading.Lock()
@@ -330,7 +337,11 @@ def data():
             deltas=[]
             for days in [1,7,28]:
                 target=out['channels'][k]['last']-days*86400
-                base=c.execute('SELECT v FROM snap WHERE k=? AND id=? AND t BETWEEN ? AND ? ORDER BY t DESC LIMIT 1',(k,v,target-14400,target)).fetchone()
+                # Daily snapshots may land slightly after the target because
+                # the two channels finish their API requests at different times.
+                latest=target+(900 if hours==24 else 0)
+                base=c.execute('''SELECT v FROM snap WHERE k=? AND id=? AND t BETWEEN ? AND ?
+                                  ORDER BY abs(t-?),t LIMIT 1''',(k,v,target-14400,latest,target)).fetchone()
                 deltas.append(x['views']-base[0] if base else None)
             out['videos'].append(dict(x,k=k,id=v,issue=issue if notion else None,backup=backup if notion else None,period=period,imp=imp,ctr=ctr,delta=deltas))
         out['daily']=[[k,v,d,kind(t),*json.loads(m)] for k,v,d,t,m in c.execute('SELECT * FROM daily ORDER BY d')]
@@ -468,7 +479,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send(404)
 if __name__=='__main__':
     local='--local' in sys.argv
-    if not re.fullmatch(r'https://[\w.-]+(:\d+)?',origin) or len(key)<32 or not env('PASSWORD_HASH') or not 2<=hours<=4: sys.exit('Check runtime.env')
+    if not re.fullmatch(r'https://[\w.-]+(:\d+)?',origin) or len(key)<32 or not env('PASSWORD_HASH'): sys.exit('Check runtime.env')
     today()
     init()
     http=ThreadingHTTPServer(('127.0.0.1',8443) if local else ('0.0.0.0',8080),Handler)

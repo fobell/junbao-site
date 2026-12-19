@@ -16,6 +16,33 @@ class Dashboard(unittest.TestCase):
         s.sessions.clear()
         s.states.clear()
         self.k=s.names[0]
+    def test_sync_interval(self):
+        with patch.dict(os.environ):
+            os.environ.pop('SYNC_HOURS',None)
+            self.assertEqual(s.sync_interval(),24)
+            for value in ['2','3','4','24']:
+                os.environ['SYNC_HOURS']=value
+                self.assertEqual(s.sync_interval(),int(value))
+            for value in ['0','1','-1','25','3.5','']:
+                os.environ['SYNC_HOURS']=value
+                with self.assertRaises(SystemExit): s.sync_interval()
+    def test_daily_timer(self):
+        with patch.object(s,'hours',24),patch.object(s,'launch') as launch, \
+             patch.object(s.time,'sleep',side_effect=[None,StopIteration()]) as sleep:
+            with self.assertRaises(StopIteration): s.timer()
+            self.assertEqual(launch.call_count,2)
+            self.assertEqual([call.args for call in sleep.call_args_list],[(86400,),(86400,)])
+    def test_daily_snapshot_timing(self):
+        now=4_000_000
+        with closing(s.db()) as c,c:
+            c.execute('INSERT INTO channel(k,id,last) VALUES(?,?,?)',(self.k,s.fixed,now))
+            c.execute('INSERT INTO video VALUES(?,?,?)',(self.k,'clip',json.dumps(dict(views=500))))
+            for days,offset,count in [(1,-3600,200),(1,30,300),(7,901,100),(28,-300,50)]:
+                c.execute('INSERT INTO snap VALUES(?,?,?,?)',(self.k,'clip',now-days*86400+offset,count))
+        with patch.object(s,'hours',24):
+            self.assertEqual(s.data()['videos'][0]['delta'],[200,None,450])
+        with patch.object(s,'hours',3):
+            self.assertEqual(s.data()['videos'][0]['delta'],[300,None,450])
     def test_guard(self):
         http=s.ThreadingHTTPServer(('127.0.0.1',0),s.Handler)
         threading.Thread(target=http.serve_forever,daemon=True).start()

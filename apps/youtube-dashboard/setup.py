@@ -18,4 +18,4 @@ with (base/'runtime.env').open('x') as f:
     print('ORIGIN='+('https://localhost:8443' if local else 'https://yt.junbao.ai'),
           'SESSION_KEY='+secrets.token_hex(48),'PASSWORD_HASH='+salt+':'+digest,
           'DATA_DIR='+ (str(base) if local else '/data'),
-          'GOOGLE_CLIENT_ID=','GOOGLE_CLIENT_SECRET=','SYNC_HOURS=3','NOTION_TOKEN=','REVENUE_CHANNELS=',sep='\n',file=f)
+          'GOOGLE_CLIENT_ID=','GOOGLE_CLIENT_SECRET=','SYNC_HOURS=24','NOTION_TOKEN=','REVENUE_CHANNELS=',sep='\n',file=f)
